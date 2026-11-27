@@ -6,16 +6,16 @@
 #projectfilename =.fpj
 
 version			= 43
-adjustmentFile 		= .adj
-fuelmoisturefile 	= .fms
-landscapeFile		= .lcp
-weatherFile0 		= .wtr
-windFile0 		= .wnd
-timestep 		= 0m
+adjustmentFile 		= Input/GIS_themes/ashley.adj
+fuelmoisturefile 	= Input/GIS_themes/fmoistures.fms
+landscapeFile		= Input/ASCII_files/FolgosoDeCourel_23_07_2022_1246.lcp
+weatherFile0 		= Input/GIS_themes/FolgosoDeCourel_weather.wtr
+windFile0 		= Input/GIS_themes/FolgosoDeCourel_wind.wnd
+timestep 		= 60m
 visibleStep 		= 60m
 secondaryVisibleStep 	= 24h
-perimeterResolution 	= 100m
-distanceResolution 	= 100m
+perimeterResolution 	= 30m
+distanceResolution 	= 30m
 
 enableCrownfire 		= false
 linkCrownDensityAndCover 	= false
@@ -29,7 +29,7 @@ simulatePostFrontalCombustion 	= false
 fuelInputOption 		= absent
 calculationPrecision 		= normal
 useConditioningPeriod 		= false 
-ignitionFile 			= .shp
+ignitionFile 			= Input/GIS_themes/FolgosoDeCourel_14_07_2022.shp
 ignitionFileType 		= polygon
 
 #fuelmodelfile  = .FMD
@@ -37,20 +37,20 @@ ignitionFileType 		= polygon
 #this should be east and then north white space delimited
 #note that gridrow and east north must both be set
 
-StartMonth 	=
-StartDay 	= 
-StartHour 	= 
-StartMin 	= 
-EndMonth	=
-EndDay 		=
-EndHour 	= 
-EndMin 		= 
+StartMonth 	= 7
+StartDay 	= 14
+StartHour 	= 1500
+StartMin 	= 00
+EndMonth	= 7
+EndDay 		= 23
+EndHour 	= 1500
+EndMin 		= 00
 RastMake 	= true
-RasterFileName 	= /raster
+RasterFileName 	= Output/raster
 VectMake 	= true
-VectorFileName 	= /vector.VCT
+VectorFileName 	= Output/vector.VCT
 ShapeMake 	= true
-shapefile 	= /shape.shp
+shapefile 	= Output/shape.shp
 
 RAST_ARRIVALTIME 	= true
 RAST_FIREINTENSITY 	= false
