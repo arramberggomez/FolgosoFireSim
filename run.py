@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from burnprob.combine import combine_burn_probability
+from burnprob.combine import combine_burn_probability_snapshots
 from burnprob.generate_offsets import (
     calculate_dew_point,
     calculate_relative_humidity,
@@ -123,6 +123,36 @@ def _build_docker_image(image: str, dockerfile: Path) -> None:
     )
 
 
+def _simulation_duration_hours(settings_path: str | Path) -> float:
+    """Read the configured FARSITE start/end timestamps and return duration."""
+    settings = {}
+    for line in Path(settings_path).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        settings[key.strip().lower()] = value.strip()
+
+    def timestamp(prefix: str) -> datetime:
+        hour_value = int(settings[prefix + "hour"])
+        hour = hour_value // 100 if hour_value >= 100 else hour_value
+        minute = hour_value % 100 if hour_value >= 100 else 0
+        minute += int(settings.get(prefix + "min", "0"))
+        return datetime(
+            2000,
+            int(settings[prefix + "month"]),
+            int(settings[prefix + "day"]),
+            hour,
+            minute,
+        )
+
+    start = timestamp("start")
+    end = timestamp("end")
+    while end <= start:
+        end = end.replace(year=end.year + 1)
+    return (end - start).total_seconds() / 3600
+
+
 def run_farsite(run_dir: Path, image: str = DEFAULT_IMAGE) -> subprocess.CompletedProcess[str]:
     """Run the configured FARSITE command in Docker, mounting this run's files."""
     return subprocess.run(
@@ -147,10 +177,13 @@ def main(
     output_dir: str | Path | None = None,
     image: str = DEFAULT_IMAGE,
     dockerfile: str | Path = PROJECT_DIR / "Dockerfile",
+    probability_step_hours: float = 24,
 ) -> list[dict]:
     """Build the FARSITE image and run each perturbation in an isolated folder."""
     if num_iterations < 1:
         raise ValueError("num_iterations must be at least 1")
+    if probability_step_hours <= 0:
+        raise ValueError("probability_step_hours must be positive")
 
     weather = read_weather(weather_path)
     wind = read_wind(wind_path)
@@ -216,12 +249,18 @@ def main(
 
     if all(result["status"] == "success" for result in results):
         try:
-            probability_map = combine_burn_probability(
+            probability_map = combine_burn_probability_snapshots(
                 [result["directory"] for result in results],
-                campaign_dir / "burn_probability.tif",
+                campaign_dir,
                 CASE_DIR / "Input/ASCII_files/FolgosoDeCourel_23_07_2022_1246.prj",
+                duration_hours=_simulation_duration_hours(DEFAULT_SETTINGS),
+                interval_hours=probability_step_hours,
             )
-            logger.info("Probability map saved to %s", probability_map["path"])
+            logger.info(
+                "Final probability map saved to %s; created %d time snapshots",
+                probability_map["path"],
+                len(probability_map["snapshots"]),
+            )
         except Exception as error:
             probability_map = {"status": "failed", "error": str(error)}
             logger.exception("Could not create the probability map")
@@ -244,7 +283,9 @@ def main(
     return results
 
 
-def combine_campaign(campaign_dir: str | Path) -> dict:
+def combine_campaign(
+    campaign_dir: str | Path, probability_step_hours: float = 24
+) -> dict:
     """Create a probability map from an already completed campaign directory."""
     campaign_dir = Path(campaign_dir).expanduser().resolve()
     run_directories = sorted(
@@ -263,10 +304,12 @@ def combine_campaign(campaign_dir: str | Path) -> dict:
             + ", ".join(missing_rasters)
         )
 
-    probability_map = combine_burn_probability(
+    probability_map = combine_burn_probability_snapshots(
         run_directories,
-        campaign_dir / "burn_probability.tif",
+        campaign_dir,
         CASE_DIR / "Input/ASCII_files/FolgosoDeCourel_23_07_2022_1246.prj",
+        duration_hours=_simulation_duration_hours(DEFAULT_SETTINGS),
+        interval_hours=probability_step_hours,
     )
     manifest_path = campaign_dir / "manifest.json"
     if manifest_path.is_file():
@@ -287,6 +330,12 @@ def _parse_args() -> argparse.Namespace:
         help="combine an existing campaign without rerunning FARSITE",
     )
     parser.add_argument("--iterations", type=int, default=3)
+    parser.add_argument(
+        "--probability-step-hours",
+        type=float,
+        default=24,
+        help="hours between cumulative probability map snapshots (default: 24)",
+    )
     parser.add_argument("--weather", type=Path, default=DEFAULT_WEATHER)
     parser.add_argument("--wind", type=Path, default=DEFAULT_WIND)
     parser.add_argument("--output-dir", type=Path)
@@ -299,8 +348,14 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(message)s")
     args = _parse_args()
     if args.combine_only:
-        map_result = combine_campaign(args.combine_only)
-        logger.info("Probability map saved to %s", map_result["path"])
+        map_result = combine_campaign(
+            args.combine_only, probability_step_hours=args.probability_step_hours
+        )
+        logger.info(
+            "Final probability map saved to %s; created %d time snapshots",
+            map_result["path"],
+            len(map_result["snapshots"]),
+        )
         raise SystemExit(0)
     run_results = main(
         weather_path=args.weather,
@@ -309,6 +364,7 @@ if __name__ == "__main__":
         output_dir=args.output_dir,
         image=args.image,
         dockerfile=args.dockerfile,
+        probability_step_hours=args.probability_step_hours,
     )
     if any(result["status"] != "success" for result in run_results):
         raise SystemExit(1)

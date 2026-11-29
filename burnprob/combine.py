@@ -150,3 +150,126 @@ def combine_burn_probability(
         "min_probability": float(probabilities.min()),
         "max_probability": float(probabilities.max()),
     }
+
+
+def combine_burn_probability_snapshots(
+    run_directories: list[str | Path],
+    output_dir: str | Path,
+    projection_path: str | Path,
+    duration_hours: float,
+    interval_hours: float = 24,
+) -> dict:
+    """Write cumulative burn-probability maps at regular times and at the end.
+
+    Intermediate maps count a run as burned where its arrival time is between
+    zero and the requested elapsed-hour threshold. The final map includes every
+    cell that FARSITE reports as burned during the complete simulation.
+    """
+    if not run_directories:
+        raise ValueError("At least one completed run is required to make probability maps")
+    if duration_hours <= 0 or interval_hours <= 0:
+        raise ValueError("duration_hours and interval_hours must both be positive")
+
+    raster_paths = [Path(directory) / "Output/raster.toa" for directory in run_directories]
+    missing = [str(path) for path in raster_paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError("Missing FARSITE arrival-time raster(s): " + ", ".join(missing))
+
+    times = []
+    elapsed = interval_hours
+    while elapsed < duration_hours:
+        times.append(float(elapsed))
+        elapsed += interval_hours
+
+    grid, first_values = read_farsite_toa(raster_paths[0])
+    final_count = (first_values >= 0).astype(np.uint32)
+    time_counts = [
+        ((first_values >= 0) & (first_values <= elapsed)).astype(np.uint32)
+        for elapsed in times
+    ]
+    for path in raster_paths[1:]:
+        other_grid, values = read_farsite_toa(path)
+        _same_grid(grid, other_grid, path)
+        burned = values >= 0
+        final_count += burned
+        for index, elapsed in enumerate(times):
+            time_counts[index] += burned & (values <= elapsed)
+
+    projection_path = Path(projection_path)
+    projection_wkt = projection_path.read_text(encoding="ascii").strip()
+    if not projection_wkt:
+        raise ValueError(f"Projection file is empty: {projection_path}")
+    try:
+        import rasterio
+        from rasterio.transform import from_origin
+    except ImportError as error:
+        raise RuntimeError(
+            "Writing GeoTIFF maps requires rasterio. Install project dependencies "
+            "with: python -m pip install -r requirements.txt"
+        ) from error
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    transform = from_origin(
+        grid.west,
+        grid.north,
+        (grid.east - grid.west) / grid.cols,
+        (grid.north - grid.south) / grid.rows,
+    )
+    profile = {
+        "driver": "GTiff",
+        "height": grid.rows,
+        "width": grid.cols,
+        "count": 1,
+        "dtype": "float32",
+        "crs": rasterio.crs.CRS.from_wkt(projection_wkt),
+        "transform": transform,
+        "compress": "deflate",
+    }
+
+    def write_map(path: Path, counts: np.ndarray, elapsed_hours: float | None) -> dict:
+        probabilities = counts.astype(np.float32) / np.float32(len(raster_paths))
+        description = (
+            "Final burn probability"
+            if elapsed_hours is None
+            else f"Probability burned by {elapsed_hours:g} hours"
+        )
+        with rasterio.open(path, "w", **profile) as dataset:
+            dataset.write(probabilities, 1)
+            dataset.set_band_description(1, description)
+            tags = {
+                "method": "runs burned by time / completed runs",
+                "burned_cell_rule": (
+                    "FARSITE .toa >= 0 and <= elapsed_hours"
+                    if elapsed_hours is not None
+                    else "FARSITE .toa >= 0 during the complete simulation"
+                ),
+                "completed_runs": str(len(raster_paths)),
+            }
+            if elapsed_hours is not None:
+                tags["elapsed_hours"] = str(elapsed_hours)
+            else:
+                tags["elapsed_hours"] = "final simulation output"
+            dataset.update_tags(**tags)
+        return {
+            "elapsed_hours": elapsed_hours,
+            "path": str(path),
+            "min_probability": float(probabilities.min()),
+            "max_probability": float(probabilities.max()),
+        }
+
+    snapshots = []
+    for elapsed, counts in zip(times, time_counts):
+        snapshots.append(
+            write_map(output_dir / f"burn_probability_t{elapsed:03g}h.tif", counts, elapsed)
+        )
+    final_map = write_map(output_dir / "burn_probability.tif", final_count, None)
+    return {
+        "status": "success",
+        "path": final_map["path"],
+        "completed_runs": len(raster_paths),
+        "rows": grid.rows,
+        "cols": grid.cols,
+        "snapshots": snapshots,
+        "final": final_map,
+    }
