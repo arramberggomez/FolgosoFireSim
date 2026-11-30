@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
@@ -11,7 +12,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from burnprob.combine import combine_burn_probability_snapshots
+from burnprob.combine import combine_burn_probability_snapshots, read_farsite_toa
 from burnprob.generate_offsets import (
     calculate_dew_point,
     calculate_relative_humidity,
@@ -286,30 +287,122 @@ def main(
 def combine_campaign(
     campaign_dir: str | Path, probability_step_hours: float = 24
 ) -> dict:
-    """Create a probability map from an already completed campaign directory."""
+    """Combine valid runs, skipping incomplete or malformed FARSITE outputs."""
     campaign_dir = Path(campaign_dir).expanduser().resolve()
     run_directories = sorted(
         path for path in campaign_dir.glob("run_*") if path.is_dir()
     )
-    if not run_directories:
-        raise ValueError(f"No run directories found in campaign: {campaign_dir}")
-    missing_rasters = [
-        str(path / "Output/raster.toa")
-        for path in run_directories
-        if not (path / "Output/raster.toa").is_file()
-    ]
-    if missing_rasters:
-        raise FileNotFoundError(
-            "Cannot combine an incomplete campaign; missing raster(s): "
-            + ", ".join(missing_rasters)
+    required_outputs = (
+        "Output/shape.shp",
+        "Output/shape.shx",
+        "Output/shape.dbf",
+        "Output/vector.VCT",
+        "Output/raster.toa",
+    )
+    checked_runs = []
+    skipped_runs = []
+    for run_dir in run_directories:
+        missing = [
+            relative_path
+            for relative_path in required_outputs
+            if not (run_dir / relative_path).is_file()
+            or (run_dir / relative_path).stat().st_size == 0
+        ]
+        if missing:
+            skipped_runs.append(
+                {"run": run_dir.name, "reason": "missing or empty: " + ", ".join(missing)}
+            )
+            continue
+        try:
+            grid, _ = read_farsite_toa(run_dir / "Output/raster.toa")
+        except Exception as error:
+            skipped_runs.append(
+                {"run": run_dir.name, "reason": f"invalid Output/raster.toa: {error}"}
+            )
+            continue
+        checked_runs.append((run_dir, grid))
+
+    # Pick the most common raster grid, so an isolated malformed/misconfigured
+    # run cannot determine the grid used by the whole probability map.
+    def grid_signature(grid) -> tuple:
+        return (
+            grid.rows,
+            grid.cols,
+            round(grid.north, 6),
+            round(grid.south, 6),
+            round(grid.east, 6),
+            round(grid.west, 6),
         )
 
-    probability_map = combine_burn_probability_snapshots(
-        run_directories,
-        campaign_dir,
-        CASE_DIR / "Input/ASCII_files/FolgosoDeCourel_23_07_2022_1246.prj",
-        duration_hours=_simulation_duration_hours(DEFAULT_SETTINGS),
-        interval_hours=probability_step_hours,
+    signatures = Counter(grid_signature(grid) for _, grid in checked_runs)
+    target_grid = signatures.most_common(1)[0][0] if signatures else None
+    valid_runs = []
+    for run_dir, grid in checked_runs:
+        if grid_signature(grid) == target_grid:
+            valid_runs.append(run_dir)
+        else:
+            skipped_runs.append(
+                {"run": run_dir.name, "reason": "raster grid differs from the campaign grid"}
+            )
+
+    summary = {
+        "campaign_dir": str(campaign_dir),
+        "found_runs": len(run_directories),
+        "valid_runs": len(valid_runs),
+        "skipped_runs": len(skipped_runs),
+        "valid_run_names": [path.name for path in valid_runs],
+        "skipped": skipped_runs,
+    }
+
+    if valid_runs:
+        try:
+            probability_map = combine_burn_probability_snapshots(
+                valid_runs,
+                campaign_dir,
+                CASE_DIR / "Input/ASCII_files/FolgosoDeCourel_23_07_2022_1246.prj",
+                duration_hours=_simulation_duration_hours(DEFAULT_SETTINGS),
+                interval_hours=probability_step_hours,
+            )
+            probability_map.update(
+                {
+                    "found_runs": len(run_directories),
+                    "valid_runs": len(valid_runs),
+                    "skipped_runs": skipped_runs,
+                }
+            )
+        except Exception as error:
+            probability_map = {
+                "status": "failed",
+                "path": None,
+                "found_runs": len(run_directories),
+                "valid_runs": len(valid_runs),
+                "skipped_runs": skipped_runs,
+                "error": str(error),
+            }
+    else:
+        probability_map = {
+            "status": "skipped",
+            "path": None,
+            "found_runs": len(run_directories),
+            "valid_runs": 0,
+            "skipped_runs": skipped_runs,
+            "reason": "No run had all required non-empty outputs and a valid TOA raster",
+        }
+
+    summary["probability_map"] = probability_map.get("path")
+    summary["status"] = probability_map["status"]
+    if probability_map.get("error"):
+        summary["error"] = probability_map["error"]
+    (campaign_dir / "combine_summary.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+    )
+    for skipped in skipped_runs:
+        logger.warning("Skipping %s: %s", skipped["run"], skipped["reason"])
+    logger.info(
+        "Combine summary: %d/%d valid simulations; %d skipped",
+        len(valid_runs),
+        len(run_directories),
+        len(skipped_runs),
     )
     manifest_path = campaign_dir / "manifest.json"
     if manifest_path.is_file():
@@ -317,6 +410,7 @@ def combine_campaign(
     else:
         manifest = {"runs": [{"directory": str(path)} for path in run_directories]}
     manifest["probability_map"] = probability_map
+    manifest["combine_summary"] = summary
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return probability_map
 
@@ -352,11 +446,23 @@ if __name__ == "__main__":
             args.combine_only, probability_step_hours=args.probability_step_hours
         )
         logger.info(
-            "Final probability map saved to %s; created %d time snapshots",
-            map_result["path"],
-            len(map_result["snapshots"]),
+            "Combine finished: %d/%d valid simulations; %d skipped",
+            map_result["valid_runs"],
+            map_result["found_runs"],
+            len(map_result["skipped_runs"]),
         )
-        raise SystemExit(0)
+        if map_result["status"] == "success":
+            logger.info(
+                "Final probability map saved to %s; created %d time snapshots",
+                map_result["path"],
+                len(map_result["snapshots"]),
+            )
+            raise SystemExit(0)
+        if map_result["status"] == "skipped":
+            logger.error("No valid simulations; no probability maps were created")
+        else:
+            logger.error("Probability map creation failed: %s", map_result.get("error"))
+        raise SystemExit(1)
     run_results = main(
         weather_path=args.weather,
         wind_path=args.wind,
