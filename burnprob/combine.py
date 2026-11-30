@@ -73,12 +73,27 @@ def _same_grid(first: FarsiteGrid, other: FarsiteGrid, path: Path) -> None:
             raise ValueError(f"Raster {field} does not match in {path}")
 
 
+def _filter_probabilities(
+    probabilities: np.ndarray, threshold: float, nodata: float = -9999.0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Replace probabilities below threshold with NoData for transparent display."""
+    if not 0 <= threshold <= 1:
+        raise ValueError("threshold must be between 0 and 1")
+    valid = probabilities >= threshold
+    filtered = np.where(valid, probabilities, nodata).astype(np.float32)
+    return filtered, probabilities[valid]
+
+
 def combine_burn_probability(
     run_directories: list[str | Path],
     output_path: str | Path,
     projection_path: str | Path,
+    threshold: float = 0.05,
 ) -> dict:
-    """Aggregate completed run .toa files and write cell probabilities [0, 1].
+    """Aggregate completed run .toa files and write probabilities [0, 1].
+
+    Cells below threshold are written as NoData so they appear transparent in QGIS.
+    
 
     In FARSITE's time-of-arrival output, -1 means that a cell did not burn;
     zero or a positive arrival time means that it burned.
@@ -131,14 +146,17 @@ def combine_burn_probability(
         "crs": rasterio.crs.CRS.from_wkt(projection_wkt),
         "transform": transform,
         "compress": "deflate",
+        "nodata": -9999.0,
     }
+    filtered, visible_probabilities = _filter_probabilities(probabilities, threshold)
     with rasterio.open(output_path, "w", **profile) as dataset:
-        dataset.write(probabilities, 1)
+        dataset.write(filtered, 1)
         dataset.set_band_description(1, "Burn probability")
         dataset.update_tags(
             method="burned runs / completed runs",
             burned_cell_rule="FARSITE .toa value >= 0; -1 means unburned",
             completed_runs=str(len(raster_paths)),
+            minimum_probability_threshold=str(threshold),
         )
 
     return {
@@ -147,8 +165,13 @@ def combine_burn_probability(
         "completed_runs": len(raster_paths),
         "rows": grid.rows,
         "cols": grid.cols,
-        "min_probability": float(probabilities.min()),
-        "max_probability": float(probabilities.max()),
+        "threshold": threshold,
+        "min_probability": (
+            float(visible_probabilities.min()) if visible_probabilities.size else None
+        ),
+        "max_probability": (
+            float(visible_probabilities.max()) if visible_probabilities.size else None
+        ),
     }
 
 
@@ -158,6 +181,7 @@ def combine_burn_probability_snapshots(
     projection_path: str | Path,
     duration_hours: float,
     interval_hours: float = 24,
+    threshold: float = 0.05,
 ) -> dict:
     """Write cumulative burn-probability maps at regular times and at the end.
 
@@ -169,6 +193,8 @@ def combine_burn_probability_snapshots(
         raise ValueError("At least one completed run is required to make probability maps")
     if duration_hours <= 0 or interval_hours <= 0:
         raise ValueError("duration_hours and interval_hours must both be positive")
+    if not 0 <= threshold <= 1:
+        raise ValueError("threshold must be between 0 and 1")
 
     raster_paths = [Path(directory) / "Output/raster.toa" for directory in run_directories]
     missing = [str(path) for path in raster_paths if not path.is_file()]
@@ -225,17 +251,19 @@ def combine_burn_probability_snapshots(
         "crs": rasterio.crs.CRS.from_wkt(projection_wkt),
         "transform": transform,
         "compress": "deflate",
+        "nodata": -9999.0,
     }
 
     def write_map(path: Path, counts: np.ndarray, elapsed_hours: float | None) -> dict:
         probabilities = counts.astype(np.float32) / np.float32(len(raster_paths))
+        filtered, visible_probabilities = _filter_probabilities(probabilities, threshold)
         description = (
             "Final burn probability"
             if elapsed_hours is None
             else f"Probability burned by {elapsed_hours:g} hours"
         )
         with rasterio.open(path, "w", **profile) as dataset:
-            dataset.write(probabilities, 1)
+            dataset.write(filtered, 1)
             dataset.set_band_description(1, description)
             tags = {
                 "method": "runs burned by time / completed runs",
@@ -245,6 +273,7 @@ def combine_burn_probability_snapshots(
                     else "FARSITE .toa >= 0 during the complete simulation"
                 ),
                 "completed_runs": str(len(raster_paths)),
+                "minimum_probability_threshold": str(threshold),
             }
             if elapsed_hours is not None:
                 tags["elapsed_hours"] = str(elapsed_hours)
@@ -254,8 +283,13 @@ def combine_burn_probability_snapshots(
         return {
             "elapsed_hours": elapsed_hours,
             "path": str(path),
-            "min_probability": float(probabilities.min()),
-            "max_probability": float(probabilities.max()),
+            "threshold": threshold,
+            "min_probability": (
+                float(visible_probabilities.min()) if visible_probabilities.size else None
+            ),
+            "max_probability": (
+                float(visible_probabilities.max()) if visible_probabilities.size else None
+            ),
         }
 
     snapshots = []
