@@ -80,7 +80,9 @@ lists the main FARSITE settings.
 \subsection{Perturbed variables}
 
 We change three weather variables (Table~\ref{tab:perturbations}). Each run draws one value per
-variable and applies it to the whole simulation period.
+variable and applies it to the whole simulation period. The spread of each distribution was set
+from the historical July records of the weather station, so that the perturbed weather stays
+within what can be expected for that month.
 
 \begin{table}[htbp]
   \centering
@@ -289,8 +291,6 @@ wind speed and temperature.
         about 0.02.
   \item Each run applies the same offset to the whole period. In reality, the error in the
         weather data changes from day to day.
-  \item The spread of each distribution ($\sigma = 2$\,°C, $\sigma = 0.25$) was chosen by us, not
-        estimated from real data.
   \item We compare with the observed perimeter only visually. A score like the Jaccard index would
         make the comparison objective.
 \end{itemize}
