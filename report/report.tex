@@ -231,9 +231,10 @@ on small synthetic rasters.
 \section{Results}
 
 We launched a campaign of 100 simulations and stopped it after running overnight, when 83 had
-finished. Of those 83, 55 finished correctly and the
-other 28 did not produce a valid output. The maps below are built from these 55 runs with
-\texttt{--combine-only}.
+finished. Of those 83, 55 finished correctly and the other 28 failed. The FARSITE logs show that
+these runs stopped because of humidity values outside the accepted range. This happens when a
+positive dew point offset pushes the night-time humidity up to the 100\,\% cap. The
+maps below are built from the 55 valid runs with \texttt{--combine-only}.
 
 Figure~\ref{fig:ppm} shows the probability maps over a satellite image. The hatched area is the
 real final perimeter and the small red polygon is the ignition perimeter. Red means high
@@ -280,9 +281,10 @@ wind speed and temperature.
 \begin{itemize}
   \item Fuel, fuel moisture and wind direction are not perturbed. These probably explain the
         missing northern and eastern lobes.
-  \item About a third of the runs (28 of 83) failed. They may be caused by
-        combinations of perturbed values that FARSITE does not accept. If failures depend on the
-        inputs, the map is biased towards the weather that works.
+  \item About a third of the runs (28 of 83) failed because their humidity reached 100\,\%, a value
+        that FARSITE does not accept. Since all of them are runs with more humid weather, the map is biased towards
+        drier conditions and probably overestimates the burn probability. Capping the humidity
+        at 99\,\% instead of 100\,\% would avoid these failures.
   \item The ensemble is small. With 55 runs, a single run changes the probability of a cell by
         about 0.02.
   \item Each run applies the same offset to the whole period. In reality, the error in the
