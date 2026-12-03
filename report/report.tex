@@ -1,0 +1,317 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usepackage{parskip}
+
+\lstset{basicstyle=\ttfamily\small, columns=fullflexible, frame=single, framerule=0.3pt}
+
+\title{Burn Probability Map of the 2022 Folgoso do Courel Fire\\[0.3em]
+\large Natural Hazards -- MSc Modelling for Science and Engineering}
+\author{Guillem Sans Olivella \and August Ramberg Gomez \and Celia Pereira Rodríguez}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+
+Fire spread simulators are used to predict how a wildfire will grow, both during an emergency and
+to study past fires. FARSITE, developed by the US Forest Service, is one of the most widely used.
+It combines a surface fire spread model with terrain, fuel and weather data to compute how the
+fire perimeter advances over time.
+
+The quality of a simulation depends heavily on its inputs (fuel, terrain, weather, ignition), and
+these are never exact. A single FARSITE run gives only one possible fire perimeter. Probability Propagation Maps (PPM) deal with this by running
+many simulations with slightly different inputs and counting, for each cell, how many of them
+burned it. The result is a map of how likely each cell is to burn.
+
+The exercise had two levels:
+\begin{enumerate}
+  \item Build a Docker container that runs FARSITE with the case study (Folgoso do Courel).
+  \item Use that container to compute a burn probability map with the PPM strategy.
+\end{enumerate}
+
+Both levels were completed. Uncertainty is introduced only through the weather; fuel, terrain and
+the ignition perimeter stay fixed.
+
+\section{Case study}
+
+The fire burned in Folgoso do Courel (Lugo, Galicia) in July 2022. We use the case files given:
+
+\begin{itemize}
+  \item a landscape file (\texttt{.lcp}) with elevation, slope, aspect, fuel model and canopy;
+  \item the ignition perimeter from 14 July 2022 and the observed perimeter from 23 July;
+  \item a daily weather file (\texttt{.wtr}) and an hourly wind file (\texttt{.wnd}) from 13 to 24 July;
+  \item fuel moisture and adjustment files.
+\end{itemize}
+
+The simulation runs from 14 July at 15:00 to 23 July at 15:00, a total of 216 hours. Table~\ref{tab:settings}
+lists the main FARSITE settings.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Main FARSITE settings (\texttt{Settings\_simulacio.txt}).}
+  \label{tab:settings}
+  \begin{tabular}{ll}
+    \toprule
+    Setting & Value \\
+    \midrule
+    Time step / visible step & 60 min / 60 min \\
+    Perimeter and distance resolution & 30 m \\
+    Crown fire, spotting, acceleration & off \\
+    Start -- end & 14 July 15:00 -- 23 July 15:00 \\
+    Outputs & shapefile, vector file, arrival time raster \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Method}
+
+\subsection{Perturbed variables}
+
+We change three weather variables (Table~\ref{tab:perturbations}). Each run draws one value per
+variable and applies it to the whole simulation period.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Perturbed variables.}
+  \label{tab:perturbations}
+  \begin{tabular}{lll}
+    \toprule
+    Variable & How it changes & Distribution \\
+    \midrule
+    Temperature & add an offset to min and max & Normal, $\mu=0$, $\sigma=2$\,°C \\
+    Dew point & add an offset & Normal, $\mu=0$, $\sigma=2$\,°C \\
+    Wind speed & multiply every hour by a factor & Lognormal, $\mu=0$, $\sigma=0.25$ (log scale) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+We perturb the dew point instead of the humidity directly. If we changed temperature and humidity
+independently, we could get combinations that do not make physical sense, like a much hotter day
+with the same humidity. Instead, we compute the dew point from the original temperature and
+humidity, shift both temperature and dew point, and then compute the new humidity with the Magnus
+formula:
+\[
+  RH = 100 \exp\!\left(\frac{a\,T_d}{b + T_d} - \frac{a\,T}{b + T}\right),
+  \qquad a = 17.62,\; b = 243.12\,\text{°C}.
+\]
+If the dew point ends up above the temperature, it is capped so humidity never goes over 100\,\%.
+
+For the wind we use a factor instead of an offset. The lognormal keeps the factor positive. Wind direction and cloud cover do not change.
+
+Each random draw uses a fixed seed combined with the run number, so run $i$ always gets the same offsets.
+This makes every campaign reproducible. Figure~\ref{fig:offsets} shows the values for 100 runs and
+Table~\ref{tab:examples} the first five.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/offsets.pdf}
+  \caption{Offsets drawn for runs 0--99. The wind factor goes from 0.55 to 1.92, with median 1.07.}
+  \label{fig:offsets}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Offsets of the first five runs.}
+  \label{tab:examples}
+  \begin{tabular}{rrrr}
+    \toprule
+    Run & Temperature (°C) & Dew point (°C) & Wind factor \\
+    \midrule
+    0 & $+1.44$ & $+0.63$ & 0.74 \\
+    1 & $-1.19$ & $-0.88$ & 0.89 \\
+    2 & $+1.80$ & $-2.79$ & 1.01 \\
+    3 & $-0.29$ & $-0.03$ & 1.02 \\
+    4 & $+1.12$ & $+3.65$ & 1.05 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Figure~\ref{fig:inputs} shows how much this spreads the inputs. The black line is the original
+data and the blue band covers the 100 perturbed versions.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/inputs.pdf}
+  \caption{Original weather (black) and range of the 100 perturbed inputs (blue). The shaded
+  orange area is the simulated period.}
+  \label{fig:inputs}
+\end{figure}
+
+\subsection{Burn probability map}
+
+FARSITE writes an arrival time raster (\texttt{.toa}) for each run. A value of $-1$ means the cell
+did not burn, and any other value is the time when the fire reached it. For each cell, the burn
+probability is
+\[
+  P(\text{cell}) = \frac{\text{runs where the cell burned}}{\text{valid runs}}.
+\]
+We also make the same map at fixed times (every 24 hours by default), counting only cells reached
+before that time. This shows how the probability grows during the fire. Cells below 0.05 are left
+empty, so the maps are easier to read on top of a base map.
+
+\section{Implementation}
+
+\subsection{Level 1: Docker}
+
+The Dockerfile starts from Ubuntu 18.04, copies the \texttt{farsite4P} binary and the three
+libraries it needs (\texttt{libgomp}, \texttt{libncurses}, \texttt{libtinfo}), and sets FARSITE as
+the entry point:
+
+\begin{lstlisting}
+FROM ubuntu:18.04
+COPY 02-Folgoso_de_Courel/farsite4P /usr/local/bin/farsite4P
+COPY 02-Folgoso_de_Courel/libs/libgomp.so.1 /usr/lib/x86_64-linux-gnu/
+...
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/farsite4P"]
+\end{lstlisting}
+
+The image only holds the program. The input files are mounted as a volume when the container
+starts, so the same image works for any run:
+
+\begin{lstlisting}
+docker run --rm --mount type=bind,source=<run_dir>,target=/workspace \
+    folgoso-firesim -i Settings_simulacio.txt
+\end{lstlisting}
+
+\subsection{Level 2: PPM pipeline}
+
+Everything is driven by \texttt{run.py}. For each run it:
+\begin{enumerate}
+  \item draws the three offsets;
+  \item creates a folder \texttt{run\_XXXX} with a copy of the inputs and the perturbed
+        \texttt{.wtr} and \texttt{.wnd};
+  \item runs FARSITE in a container mounted on that folder;
+  \item checks that the outputs exist and saves the log.
+\end{enumerate}
+If all runs succeed, it combines the \texttt{.toa} files into GeoTIFF maps and writes a
+\texttt{manifest.json} with the offsets and status of every run.
+
+Since each run has its own folder, runs never overwrite each other. If some runs fail,
+\texttt{run.py --combine-only} builds the maps from the ones that worked.
+
+\subsection{Code structure}
+
+Table~\ref{tab:files} lists the main files of the repository.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Main files.}
+  \label{tab:files}
+  \begin{tabular}{ll}
+    \toprule
+    File & Purpose \\
+    \midrule
+    \texttt{Dockerfile} & FARSITE image \\
+    \texttt{run.py} & runs the campaign and combines the results \\
+    \texttt{burnprob/read\_files.py} & reads \texttt{.wtr} and \texttt{.wnd} files \\
+    \texttt{burnprob/generate\_offsets.py} & random offsets and dew point/humidity formulas \\
+    \texttt{burnprob/combine.py} & reads \texttt{.toa} files and writes the maps \\
+    \texttt{tests/} & unit tests (no Docker needed) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The tests check that the offsets are reproducible, that the humidity formulas are consistent,
+that the weather files are written in the right format, and that the probabilities come out right
+on small synthetic rasters.
+
+\section{Results}
+
+We launched a campaign of 100 simulations and stopped it after running overnight, when 83 had
+finished. Of those 83, 55 finished correctly and the
+other 28 did not produce a valid output. The maps below are built from these 55 runs with
+\texttt{--combine-only}.
+
+Figure~\ref{fig:ppm} shows the probability maps over a satellite image. The hatched area is the
+real final perimeter and the small red polygon is the ignition perimeter. Red means high
+probability and blue means low.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.49\textwidth}
+    \includegraphics[width=\textwidth]{figures/ppm_frame0.jpg}
+    \caption{After 24\,h}
+  \end{subfigure}
+  \begin{subfigure}{0.49\textwidth}
+    \includegraphics[width=\textwidth]{figures/ppm_frame3.jpg}
+    \caption{After 96\,h}
+  \end{subfigure}\\[0.5em]
+  \begin{subfigure}{0.49\textwidth}
+    \includegraphics[width=\textwidth]{figures/ppm_frame6.jpg}
+    \caption{After 168\,h}
+  \end{subfigure}
+  \begin{subfigure}{0.49\textwidth}
+    \includegraphics[width=\textwidth]{figures/ppm_frame9.jpg}
+    \caption{Final map (216\,h)}
+  \end{subfigure}
+  \caption{Cumulative burn probability over time. Hatched: observed final perimeter.}
+  \label{fig:ppm}
+\end{figure}
+
+What we see in the final map:
+\begin{itemize}
+  \item The high probability area (dark red) covers most of the west and centre of the real
+        perimeter. Almost all runs agree that this part burns.
+  \item The northern and eastern lobes of the real fire get low probability or none. The
+        simulations do not push the fire far enough in those directions.
+  \item Some runs spread the fire to the south and south-east, outside the real perimeter. Only a
+        few runs do this, so the probability there is low.
+\end{itemize}
+
+Overall, the ensemble captures the core of the fire but misses the shape of its edges. This is
+expected, since an error in wind direction or in the fuel map cannot be corrected by changing
+wind speed and temperature.
+
+\section{Limitations}
+
+\begin{itemize}
+  \item Fuel, fuel moisture and wind direction are not perturbed. These probably explain the
+        missing northern and eastern lobes.
+  \item About a third of the runs (28 of 83) failed. They may be caused by
+        combinations of perturbed values that FARSITE does not accept. If failures depend on the
+        inputs, the map is biased towards the weather that works.
+  \item The ensemble is small. With 55 runs, a single run changes the probability of a cell by
+        about 0.02.
+  \item Each run applies the same offset to the whole period. In reality, the error in the
+        weather data changes from day to day.
+  \item The spread of each distribution ($\sigma = 2$\,°C, $\sigma = 0.25$) was chosen by us, not
+        estimated from real data.
+  \item We compare with the observed perimeter only visually. A score like the Jaccard index would
+        make the comparison objective.
+\end{itemize}
+
+\section{Conclusion}
+
+We packaged FARSITE in a Docker container and used it to build burn probability maps for the
+Folgoso do Courel fire by perturbing temperature, dew point and wind speed. The process is
+automatic and reproducible. The results capture
+the core of the burned area but not its full shape. The next step would be to also perturb wind
+direction and fuel moisture, or to use the observed perimeter to calibrate the inputs, for example
+with the genetic algorithm seen in class.
+
+\appendix
+\section{How to run}
+
+\begin{lstlisting}
+python3 -m pip install -r requirements.txt
+python3 run.py --iterations 100                  # run the campaign
+python3 run.py --combine-only runs/<date_time>   # rebuild the maps
+python3 -m pytest                                # tests
+\end{lstlisting}
+
+The results are saved in \texttt{runs/<date\_time>/}. More details are in the \texttt{README}.
+
+\end{document}

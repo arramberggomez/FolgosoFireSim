@@ -10,4 +10,48 @@ We chose to alter temperature and dew point (rather than temperature & humidity)
 
 ## Run instructions
 
-<!-- TODO: add run instructions -->
+You need Docker (running) and Python 3.10 or newer. Install the Python packages from the repo folder:
+
+```bash
+python3 -m pip install -r requirements.txt
+```
+
+Run the simulations:
+
+```bash
+python3 run.py --iterations 100
+```
+
+This builds the FARSITE Docker image, runs one simulation per iteration and combines them into the probability maps. Everything goes into a new folder `runs/<date_time>/`:
+
+- `run_0000/`, `run_0001/`, ...: inputs, FARSITE outputs and log of each simulation
+- `burn_probability.tif`: final burn probability map
+- `burn_probability_t024h.tif`, `..._t048h.tif`, ...: probability that a cell has burned after 24 h, 48 h, ...
+- `manifest.json`: offsets used in each run and whether it worked
+
+Other options:
+
+- `--probability-step-hours 12`: time between the intermediate maps (default 24)
+- `--output-dir PATH`: save the results somewhere else
+- `--weather` and `--wind`: use other input files
+
+If some simulations fail, no map is made. You can still build the maps from the runs that did finish:
+
+```bash
+python3 run.py --combine-only runs/<date_time>
+```
+
+The `.tif` files can be opened in QGIS. Cells with a probability below 0.05 are left empty.
+
+### Notes
+
+- On a Mac with Apple Silicon, FARSITE is an x86 binary, so run `export DOCKER_DEFAULT_PLATFORM=linux/amd64` first.
+- If Docker needs `sudo` on your machine (for example on the OpenNebula VM), either run the script with `sudo` or add your user to the `docker` group.
+
+### Tests
+
+```bash
+python3 -m pytest
+```
+
+The tests don't need Docker.
