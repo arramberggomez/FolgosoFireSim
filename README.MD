@@ -8,11 +8,20 @@ This repository contains the code required to generate a burn probability distri
 
 We chose to alter temperature and dew point (rather than temperature & humidity) in order to avoid getting unrealistic combinations of temperature and humidity. This way, we calculate the offsets and then before running our farsite simulation, we compute the humidity using the randomly perturbed temperature and dewpoint.
 
-## Run instructions
+## Design
 
-You need Docker (running) and Python 3.10 or newer. Install the Python packages from the repo folder:
+Our experiment is orchestrated via the Python file `run.py` which handles perturbing initial conditions and launching repeated runs of FARSITE in isolated Docker containers. For each perturbed run of FARSITE, a new container is created, the simulation is run, outputs are saved, and the container is deleted. 
+
+Only FARSITE is containerized. It is a legacy x86 Linux binary that depends on libraries that modern operating systems no longer ship, so Docker allows us to package it with those libraries. The Python code runs on the host. We chose this design for its simplicity and because it runs on any machine with Python and Docker installed, notably our laptops and the OpenNebula VM. 
+
+## Setup and Run instructions
+
+You need Docker (running) and Python 3.10 or newer. Create a virtual environment and install the required packages:
 
 ```bash
+cd FolgosoFireSim
+python3 -m venv .venv
+source .venv/bin/activate
 python3 -m pip install -r requirements.txt
 ```
 
