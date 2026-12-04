@@ -28,7 +28,7 @@
 Fire spread simulators are used to predict how wildfires grow and propagate. They are used during 
 active fires to predict spread and assess risk to human infrastructure and they are also used to 
 study past fires. One of the most widely used models is called FARSITE and was developed by the US 
-Forest Service. It combines a surface fire spread model with terrain, fuel, and weather data to predict
+Forest Service. It combines a surface fire spread model with terrain, fuel, and weather data to compute
 how the fire perimeter changes over time. 
 
 The quality of a simulation depends heavily on its inputs (fuel, terrain, weather, ignition), and
@@ -38,13 +38,13 @@ Propagation Maps (PPM) deal with this by running many simulations with slightly 
 resulting fire maps are overlaid and the probability of a given cell burning is determined by the proportion
 of simulations in which it burned.
 
-The exercise has two components:
+The exercise has two levels:
 \begin{enumerate}
   \item Build a Docker container that runs FARSITE with the case study (Folgoso do Courel).
   \item Use that container to compute a burn probability map with the PPM strategy.
 \end{enumerate}
 
-Both components are completed. For the second part, uncertainty is introduced only through the weather; 
+Both levels were completed. For the second level, uncertainty is introduced only through the weather; 
 fuel, terrain and the ignition perimeter stay fixed.
 
 \section{Case study}

@@ -16,6 +16,9 @@ import math
 MAGNUS_A = 17.62      # dimensionless
 MAGNUS_B = 243.12     # °C
 
+# FARSITE rejects a relative humidity of 100 %, so we never write more than this
+MAX_RELATIVE_HUMIDITY = 99.0
+
 
 # Fixed seeds generated with np.random.SeedSequence().entropy
 TEMPERATURE_SEED = 13544120462219775242073823499953701847
@@ -87,11 +90,11 @@ def calculate_dew_point(temperature_celsius: float, relative_humidity_percent: f
 def calculate_relative_humidity(temperature_celsius: float, dew_point_celsius: float) -> float:
     """
     Calculate relative humidity (in %) from temperature and dew point.
+    The result is capped at MAX_RELATIVE_HUMIDITY.
     """
-    dew_point_celsius = min(dew_point_celsius, temperature_celsius)
-
-    return round(100.0 * math.exp(
+    relative_humidity = 100.0 * math.exp(
         MAGNUS_A * dew_point_celsius / (MAGNUS_B + dew_point_celsius)
         - MAGNUS_A * temperature_celsius / (MAGNUS_B + temperature_celsius)
-    ), 3)
+    )
+    return round(min(relative_humidity, MAX_RELATIVE_HUMIDITY), 3)
 

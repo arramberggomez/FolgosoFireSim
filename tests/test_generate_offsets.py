@@ -31,8 +31,10 @@ def test_dew_point_round_trip():
     assert calculate_relative_humidity(25.0, dew_point) == pytest.approx(40.0, abs=0.01)
 
 
-def test_humidity_capped_at_100():
-    assert calculate_relative_humidity(20.0, 25.0) == pytest.approx(100.0)
+def test_humidity_capped_at_99():
+    # FARSITE does not accept 100 %
+    assert calculate_relative_humidity(20.0, 25.0) == pytest.approx(99.0)
+    assert calculate_relative_humidity(20.0, 19.9) == pytest.approx(99.0)
 
 
 def test_invalid_humidity_raises():
